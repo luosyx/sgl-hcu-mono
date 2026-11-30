@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sgl-hcu-mono"
+version = "0.1.0.dev0"
+description = "DeepSeek V4.1 stages for SGLang on HCU"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+
+[project.entry-points."sglang.srt.plugins"]
+sgl_hcu_mono = "sgl_hcu_mono:register_specs"
+
+[tool.setuptools.packages.find]
+include = ["sgl_hcu_mono*"]

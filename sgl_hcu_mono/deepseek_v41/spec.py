@@ -1,0 +1,81 @@
+"""Dispatch into the HCU SGLang runtime's comparable stage boundaries."""
+
+import logging
+from importlib import import_module
+from inspect import signature
+
+from .glue import dispatch
+
+
+logger = logging.getLogger(__name__)
+# Community test limits at 48 rows, from sgl-amd-mono 48b650ef.
+MAX_TEST_ROWS = 48
+QUICK_WIDTHS = (1, 2, 5, 6, 7, 11, 12, 13, 24, 47, 48)
+K2I_LOGITS_REL = 1e-5
+
+_TARGET = (
+    "sglang.srt.models.deepseek_v4",
+    "DeepseekV4ForCausalLM.forward",
+    dispatch.target_forward,
+    ("self", "input_ids", "positions", "forward_batch", "input_embeds", "pp_proxy_tensors"),
+)
+_STAGES = (
+    (
+        "sglang.srt.models.deepseek_v4_mhc",
+        "_mix_stats_impl",
+        dispatch.mix_stats,
+        ("hc", "x"),
+    ),
+    (
+        "sglang.kernels.ops.attention.dsv4.attn",
+        "fused_store_cache",
+        dispatch.store_cache,
+        ("input", "cache", "indices", "page_size", "type", "layout", "freqs_cis"),
+    ),
+    (
+        "sglang.kernels.ops.attention.dsv4.lightop_indexer",
+        "paged_mqa_logits_fp4",
+        dispatch.paged_score,
+        ("q", "k_cache", "weights", "context_lens", "block_table", "schedule",
+         "max_context_len", "table_block_size", "rows_per_request"),
+    ),
+    (
+        "sglang.srt.layers.moe.topk",
+        "biased_topk_lightop_impl",
+        dispatch.biased_topk,
+        ("hidden_states", "gating_output", "correction_bias", "topk", "renormalize",
+         "scoring_func", "num_fused_shared_experts", "routed_scaling_factor",
+         "num_token_non_padded", "expert_location_dispatch_info",
+         "apply_routed_scaling_factor_on_output", "sqrtsoftplus_log1p"),
+    ),
+)
+
+
+def _compatible(module, path, expected):
+    try:
+        target = import_module(module)
+        for attr in path.split("."):
+            target = getattr(target, attr)
+        return tuple(signature(target).parameters) == expected
+    except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
+        logger.info("DeepSeek V4.1 hook unavailable for %s.%s: %s", module, path, exc)
+        return False
+
+
+def register():
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    module, path, hook, parameters = _TARGET
+    if not _compatible(module, path, parameters):
+        logger.warning("DeepSeek V4.1 model hook signature is unsupported")
+        return
+    available = []
+    for stage_module, stage_path, stage_hook, stage_params in _STAGES:
+        if _compatible(stage_module, stage_path, stage_params):
+            available.append((f"{stage_module}.{stage_path}", stage_hook))
+        else:
+            logger.info("DeepSeek V4.1 uses the original path for %s", stage_path)
+    if available:
+        HookRegistry.register(f"{module}.{path}", hook, HookType.AROUND)
+        for target, stage_hook in available:
+            HookRegistry.register(target, stage_hook, HookType.AROUND)
