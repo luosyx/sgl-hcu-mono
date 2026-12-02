@@ -53,6 +53,19 @@ DAS graph 与 HCU graph 使用同一图引擎。DAS 原 forward 已调用 LightO
 
 在同一 HCU graph 配置下开启 `SGLANG_USE_FP8_W8A8_MOE=1`。48 个分片加载完成后，宽度 4 的 decode graph 捕获进入 `fused_moe_fp8_w8a8`，在检查 GEMM1 的 `BLOCK_SIZE_M` 时退出。按实际 checkpoint 形状和 64 CU 设备复测，图宽 1–4 的 GEMM1/2 查询均返回空配置。GEMM1 权重的逻辑尺寸为 `(4608, 5120)`，GEMM2 为 `(5120, 2304)`，每 rank 48 个专家，TopK 为 6。候选没有生成性能样本，默认使用 DAS Triton。 [服务调用栈](../.runtime/performance/nmz26-k2-fp8-experts-4096-20261202/bench/hcu-graph/server.log) · [LightOP 配置探针](../.runtime/performance/nmz26-k2-fp8-experts-4096-20261202/marlin-config-probe.log)
 
+## K2i 分块选择与物理页索引
+
+`SGLANG_HCU_DSV41_COMPACT_TOPK=1` 允许 HCU decode 的紧凑候选表消费者运行 LightOP 分块评分和精确 Top512。核内暂存每 2048 个位置的分数，只写出每块 512 个键。并行合并后按逻辑 ID 升序写入物理槽位，并列分数优先保留较小 ID。短行直接映射并填 `-1`。候选源层沿用 DAS 发布逻辑。
+
+nmz26 的 64K dense 与 8-slot 表测试覆盖混合长度、空行、并列和 graph replay，两项均通过。下表为五轮 GPU event 中位数，基线为已有 LightOP 分页评分和 Top512。所有已测点的候选耗时均较高，实验开关默认关闭。 [逐轮数据](../.runtime/performance/nmz26-dsv41-opt-20261202/k2i-compact-topk.csv)
+
+| 行数 | 4K 基线 / 融合（µs） | 8K 基线 / 融合（µs） | 16K 基线 / 融合（µs） | 64K 基线 / 融合（µs） |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 33.74 / 111.31 | 39.66 / 121.37 | 52.52 / 134.21 | 76.94 / 152.28 |
+| 4 | 32.54 / 111.32 | 53.02 / 122.27 | 67.02 / 134.82 | 154.10 / 193.10 |
+
+在装载新 LightOP 的 gfx938 容器内，从 LightOP 仓库根目录运行 `HIP_VISIBLE_DEVICES=0 python3 test/benchmarks/benchmark_paged_mqa_topk_fp4.py`。
+
 ## 运行
 
 在验证容器内从 `sgl-hcu-mono` 根目录运行。同一个输出目录保存两组的 server 命令、日志、bench 原始数据和启动显存采样。正式对照先跑同图配置的 DAS graph 与 HCU graph。

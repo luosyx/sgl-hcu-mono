@@ -28,6 +28,7 @@ MODES = ("baseline-graph", "hcu-graph")
 METRICS = ("output_throughput", "mean_tpot_ms", "p99_tpot_ms", "mean_ttft_ms")
 EXPERIMENTS = {
     "wide-decode": "SGLANG_HCU_DSV41_WIDE_DECODE",
+    "k2i-compact-topk": "SGLANG_HCU_DSV41_COMPACT_TOPK",
     "k2i-topk": "SGLANG_LIGHTOP_TOPK",
     "k2-fp8-experts": "SGLANG_USE_FP8_W8A8_MOE",
     "k2-mla-gather": "SGLANG_DSV4_HCU_USE_LIGHTOP_BF16_GATHER",

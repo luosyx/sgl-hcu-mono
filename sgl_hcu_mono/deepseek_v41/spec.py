@@ -52,6 +52,13 @@ _STAGES = (
     ),
 )
 
+_COMPACT_TOPK = (
+    "sglang.srt.layers.attention.dsv4.candidate_indexer_lightop",
+    "LightopCandidateIndexer.select_decode",
+    dispatch.paged_selection,
+    ("self", "candidate_metadata", "inputs", "page_indices", "raw_indices"),
+)
+
 
 def _compatible(module, path, expected):
     try:
@@ -67,7 +74,10 @@ def _compatible(module, path, expected):
 def _available_stage_hooks():
     available = []
     skip_mix_stats = os.environ.get("SGLANG_HCU_DSV41_SKIP_MIX_STATS") == "1"
-    for stage_module, stage_path, stage_hook, stage_params in _STAGES:
+    stages = _STAGES
+    if os.environ.get("SGLANG_HCU_DSV41_COMPACT_TOPK") == "1":
+        stages = (*stages, _COMPACT_TOPK)
+    for stage_module, stage_path, stage_hook, stage_params in stages:
         if skip_mix_stats and stage_hook is dispatch.mix_stats:
             logger.info("DeepSeek V4.1 uses the DAS mHC path for this experiment")
             continue

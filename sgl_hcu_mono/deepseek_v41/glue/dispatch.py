@@ -1,7 +1,7 @@
 from contextvars import ContextVar
 
 from ..gfx938.attention.front import k1_store
-from ..gfx938.indexer.runner import k2i_score
+from ..gfx938.indexer.runner import compact_topk, k2i_score
 from ..gfx938.stages.hc import k1_mix_stats
 from ..gfx938.stages.router import k2_route
 
@@ -56,6 +56,13 @@ def paged_score(original, q, k_cache, weights, context_lens, block_table, schedu
         result = k2i_score(*args)
         if result is not None:
             return result
+    return original(*args)
+
+
+def paged_selection(original, indexer, candidate_metadata, inputs, page_indices, raw_indices=None):
+    args = (indexer, candidate_metadata, inputs, page_indices, raw_indices)
+    if _model_active.get():
+        return compact_topk(original, *args)
     return original(*args)
 
 
