@@ -1,6 +1,7 @@
 """Dispatch into the HCU SGLang runtime's comparable stage boundaries."""
 
 import logging
+import os
 from functools import cache
 from importlib import import_module
 from inspect import signature
@@ -65,7 +66,11 @@ def _compatible(module, path, expected):
 
 def _available_stage_hooks():
     available = []
+    skip_mix_stats = os.environ.get("SGLANG_HCU_DSV41_SKIP_MIX_STATS") == "1"
     for stage_module, stage_path, stage_hook, stage_params in _STAGES:
+        if skip_mix_stats and stage_hook is dispatch.mix_stats:
+            logger.info("DeepSeek V4.1 uses the DAS mHC path for this experiment")
+            continue
         if _compatible(stage_module, stage_path, stage_params):
             available.append((f"{stage_module}.{stage_path}", stage_hook))
         else:

@@ -9,6 +9,7 @@ das_spec = pytest.importorskip("sglang.srt.monokernels.spec")
 das_runtime = pytest.importorskip("sglang.srt.monokernels.runtime")
 
 from sgl_hcu_mono.deepseek_v41 import registry
+from sgl_hcu_mono.deepseek_v41 import spec as hook_spec
 
 
 def test_registers_tp8_without_legacy_flag(monkeypatch):
@@ -39,6 +40,48 @@ def test_registry_accepts_only_standard_triton_ep8(monkeypatch):
     cfg.moe_a2a_backend = "none"
     cfg.moe_runner_backend = "deep_gemm"
     assert "--moe-runner-backend triton" in spec.config_disable_reasons(cfg, None)[0]
+
+
+def test_wide_decode_is_opt_in(monkeypatch):
+    monkeypatch.delenv("SGLANG_HCU_DSV41_WIDE_DECODE", raising=False)
+    assert registry._decode_widths() == (1, 2, 3, 4)
+    monkeypatch.setenv("SGLANG_HCU_DSV41_WIDE_DECODE", "1")
+    assert registry._decode_widths() == tuple(range(1, 49))
+
+
+def test_ablate_only_mix_stats_hook(monkeypatch):
+    monkeypatch.setattr(hook_spec, "_compatible", lambda *_: True)
+    monkeypatch.delenv("SGLANG_HCU_DSV41_SKIP_MIX_STATS", raising=False)
+    full = hook_spec._available_stage_hooks()
+    assert any(hook is dispatch.mix_stats for _, hook in full)
+    monkeypatch.setenv("SGLANG_HCU_DSV41_SKIP_MIX_STATS", "1")
+    assert hook_spec._available_stage_hooks() == [item for item in full if item[1] is not dispatch.mix_stats]
+
+
+@pytest.mark.parametrize(
+    ("mode", "transfer", "ep_size", "accepted"),
+    [
+        ("decode", "fake", 8, True),
+        ("decode", "fake", 1, False),
+        ("decode", "mooncake", 8, False),
+        ("prefill", "fake", 8, False),
+        ("null", "mooncake", 1, True),
+    ],
+)
+def test_registry_admits_pd_fake_decode_only(monkeypatch, mode, transfer, ep_size, accepted):
+    monkeypatch.delenv("SGLANG_HCU_MONO_DSV41", raising=False)
+    cfg = SimpleNamespace(
+        ep_size=ep_size,
+        moe_a2a_backend="none",
+        moe_runner_backend="triton",
+        disaggregation_mode=mode,
+        disaggregation_transfer_backend=transfer,
+    )
+    assert das_spec.Feature.PD_DISAGGREGATION in registry.SPEC.features
+    reasons = registry.SPEC.config_disable_reasons(cfg, None)
+    assert (not reasons) == accepted
+    if reasons:
+        assert "fake transfer" in reasons[0]
 
 
 def test_das_routes_decode_and_preserves_original_forward(monkeypatch):

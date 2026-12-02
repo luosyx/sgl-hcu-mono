@@ -1,0 +1,102 @@
+# DeepSeek V4.1 Flash FP8 性能对照
+
+基线固定为 gfx938 单节点 Attention TP8 + MoE EP8、同一权重、DAS `f0de515` 和同一组 decode graph 宽度。每个候选独立切换，先记录完成请求数和输出 token 数，再比较逐轮和中位数。NVIDIA `sgl-nvidia-mega` 的 V4.1 路径主要覆盖 DSpark verify 和 draft。参考其融合边界和逐项消融。 [NVIDIA V4.1 模型文档](https://github.com/sgl-project/sgl-nvidia-mega/blob/main/docs/models/deepseek_v41.md)
+
+DAS graph 与 HCU graph 使用同一图引擎。DAS 原 forward 已调用 LightOP 的分页 FP4 scorer，HCU K2i 挂钩目前也调用该 kernel。K2i 的新增收益要用独立候选对照验证。
+
+| 方向 | 当前可测的独立候选 | 后续需要验证的工作 |
+| --- | --- | --- |
+| K2i 分页 FP4 indexer | `k2i-topk` 对照 DAS 的 LightOP TopK 选择。`wide-decode` 将 HCU 的实验 graph 范围扩到已有算子用例覆盖的 48 行 | 完成 FP4 评分到物理页索引的一体化 HIP 路径。确保 64K 下选页、ties 和 padding 等价。DAS 的 compact 路径本来就调用同一个 LightOP TopK，因此要确认对照两组实际进入的实现。 |
+| K2 专家计算 | `k2-fp8-experts` 对照普通 Triton。EP8 每 rank 持有 48 个完整专家，`w2` 输入宽度为 2304 | gfx938 64 CU 的 GEMM1/2 Marlin 配置缺失。补齐配置后，用实际路由重放核对权重打包、激活量化和 GEMM1/2。 |
+| K2 稀疏 MLA 和边界 | `k2-mla-gather` 单独对照 LightOP BF16 gather。`k2-mhc-boundary` 单独对照 DAS 的融合 mHC post/norm | 用 profile 检查 gather、MLA 和 RCCL 的关键路径。保留既有 KV 布局，按结果决定是否融合逆 RoPE、`wo_a` 或进一步做归约重叠。 |
+| K1 KV 写入和 Engram | V4 写入保留单算子对照。整模型可独立测试 `k1-small-ops` 和 `k1-engram-gate` | gfx938 的 C1/C2 decode 走 DAS 自带压缩融合。后续写入优化应比较完整 C1/C2 链路。Engram 旁路 stream 预取需要验证输出、读写依赖和收益。 |
+| DSpark | `dspark-target-verify` 两组都启用 DSpark block 5。候选组用现有通用插件的 target verify hook 路径 | 继续验证 draft、accept、KV commit 和 Markov，以及最终 token 和平均接受长度。 |
+
+候选为独立对照入口。服务验收仍以 1–4 行为默认。
+
+## K1 V4 压缩写入内核曲线
+
+2026-12-02 在 nmz22 的 gfx938 上对比 DAS 的 HIP RoPE、fake quant 和分页写入，与 LightOP 融合写入。每个行宽测五轮，缓存整页逐字节一致。以下取各路径的 GPU event 时间中位数，降幅按这两个中位数计算。
+
+| 行数 | DAS 分离写入（µs） | LightOP 融合写入（µs） | 耗时下降 |
+| ---: | ---: | ---: | ---: |
+| 1 | 4.90 | 3.64 | 25.62% |
+| 2 | 4.96 | 3.67 | 25.93% |
+| 4 | 4.99 | 3.68 | 26.23% |
+| 8 | 5.00 | 3.68 | 26.36% |
+| 16 | 4.98 | 3.68 | 26.11% |
+| 32 | 5.15 | 3.76 | 26.90% |
+| 48 | 5.27 | 3.83 | 27.18% |
+
+这些是写入内核的用时，整模型精度和 TPOT 另外验收。 [性能曲线](../.runtime/performance/nmz22-graph-4096-direct-ids-20261202/v4-store-kernel.png) · [逐轮数据](../.runtime/performance/nmz22-graph-4096-direct-ids-20261202/v4-store-kernel.csv)
+
+## nmz26 同图整模型曲线
+
+2026-12-02 在 nmz26 用两组相同的 Attention TP8 + MoE EP8、4096 输入 token 和 32 输出 token 测试。客户端直接发送 token IDs，每种并发三轮。十二轮全部通过输入、输出数量检查，两个服务均记录了 decode graph replay。表中为三轮中位数。
+
+| 客户端并发 | DAS / HCU 输出吞吐（tok/s） | DAS / HCU TPOT（ms） | TPOT 下降 |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.97 / 4.02 | 241.1 / 184.2 | 23.6% |
+| 4 | 6.96 / 8.70 | 364.5 / 271.7 | 25.4% |
+
+短提示 batch 1/4 和成都对话逐 token 一致。4K 重复提示的前七个输出 token 一致，第八个分别为 DAS `2069` 和 HCU `372`，因此整模型精度门槛未通过。性能结果保留，候选仍需显式开启。 [整模型曲线](../.runtime/performance/nmz26-graph-4096-direct-ids-20261202/das-vs-hcu-graph.png) · [配对数据](../.runtime/performance/nmz26-graph-4096-direct-ids-20261202/bench/comparison.csv) · [精度状态](../.runtime/performance/nmz26-graph-4096-direct-ids-20261202/bench/accuracy-status.json)
+
+关闭 mHC 替换的独立 HCU graph 探针保留了其他挂钩。第八步仍选 `372`，其 logprob 为 `-2.2151`，`2069` 为 `-2.4026`。单独关闭 mHC 没有恢复初次 DAS 的输出。 [mHC 消融快照](../.runtime/performance/nmz26-mhc-ablation-precision-20261202/probe/hcu-graph/accuracy.json)
+
+独立复跑 DAS graph 时，普通生成和清缓存后的 logprob 探针在第八步均选 `372`，与初次 DAS 的 `2069` 不同。复测的 top-5 中，`372` 和 `2581` 的 logprob 同为 `-1.9253`。同一后端的输出也会变化，现有证据不足以将该处差异归因于 HCU。严格精度验收状态保留。 [DAS 复测快照](../.runtime/performance/nmz26-das-graph-precision-repeat-20261202/probe/baseline-graph/accuracy.json)
+
+## nmz26 K1 V4 压缩写入独立对照
+
+首轮服务完成图捕获，未记录压缩 KV 挂钩。将候选挂钩移到 monokernel 构建期后，八个 rank 均安装挂钩，LightOP V4 写入仍未命中。DAS `f0de515` 在 HCU 上启用 `DeepseekV41Compressor.use_fused_compress`，真实 C1/C2 decode 经 `_low_ratio_compress_fused` 使用 DAS 的归一化、RoPE、量化和写入融合。候选挂钩针对的 `_low_ratio_compress_torch` 路径未参与该次 decode。两轮均提前结束，未计入服务曲线。撤销这条实验挂钩，保留单算子测量。 [首轮日志](../.runtime/performance/nmz26-k1-v4-store-4096-20261202/bench/hcu-graph/server.log) · [重跑日志](../.runtime/performance/nmz26-k1-v4-store-4096-retry-20261202/bench/hcu-graph/server.log)
+
+## nmz26 K2 FP8 专家计算独立对照
+
+在同一 HCU graph 配置下开启 `SGLANG_USE_FP8_W8A8_MOE=1`。48 个分片加载完成后，宽度 4 的 decode graph 捕获进入 `fused_moe_fp8_w8a8`，在检查 GEMM1 的 `BLOCK_SIZE_M` 时退出。按实际 checkpoint 形状和 64 CU 设备复测，图宽 1–4 的 GEMM1/2 查询均返回空配置。GEMM1 权重的逻辑尺寸为 `(4608, 5120)`，GEMM2 为 `(5120, 2304)`，每 rank 48 个专家，TopK 为 6。候选没有生成性能样本，默认使用 DAS Triton。 [服务调用栈](../.runtime/performance/nmz26-k2-fp8-experts-4096-20261202/bench/hcu-graph/server.log) · [LightOP 配置探针](../.runtime/performance/nmz26-k2-fp8-experts-4096-20261202/marlin-config-probe.log)
+
+## 运行
+
+在验证容器内从 `sgl-hcu-mono` 根目录运行。同一个输出目录保存两组的 server 命令、日志、bench 原始数据和启动显存采样。正式对照先跑同图配置的 DAS graph 与 HCU graph。
+
+```sh
+python3 scripts/bench_fp8_tp8.py \
+    --output .runtime/performance/graph-baseline \
+    --input-lengths 4096 65536 --concurrency 1 4 \
+    --output-length 128 --repeats 3 --verify-generations
+```
+
+实例候选及扩宽对照。
+
+```sh
+python3 scripts/bench_fp8_tp8.py \
+    --output .runtime/performance/k2i-topk \
+    --experiment k2i-topk --input-lengths 65536 --concurrency 1 4 \
+    --output-length 128 --repeats 3 --verify-generations
+
+python3 scripts/bench_fp8_tp8.py \
+    --output .runtime/performance/wide-decode \
+    --experiment wide-decode --input-lengths 4096 65536 \
+    --concurrency 1 4 8 16 32 48 56 --output-length 128 --repeats 3
+```
+
+V4 KV 写入可以先做单卡内核隔离测试。脚本对比 DAS 的 `_rope_fq4` 加分页写入与 LightOP 融合写入，每轮逐字节比较缓存，交替计时顺序并记录 GPU event 时间。
+
+```sh
+export PYTHONPATH="$PWD/../sglang-das/python:$PWD:/tmp/sgl-hcu-mono-runtime"
+HIP_VISIBLE_DEVICES=0 python3 scripts/bench_dsv41_v4_store.py \
+    --output .runtime/performance/v4-store-kernel.csv
+```
+
+复现 56 并发的 fake-prefill 请求。客户端参数与普通真实请求精度用例分别运行。比较吞吐时以服务器实际活跃 decode 行数为准，同时查看是否命中 HCU。56 行大于实验 graph 范围，走 DAS 分派。
+
+```sh
+python3 scripts/bench_fp8_tp8.py \
+    --output .runtime/performance/fake-prefill-c56 \
+    --fake-prefill --input-lengths 65536 --concurrency 56 \
+    --output-length 7168 --repeats 1 --port 10016
+```
+
+## 比较与纳入默认路径
+
+- `profile.json` 保存配置，`measurements.jsonl` 保存逐轮指标，`curve.csv` 保存各点中位数，`comparison.csv` 按同一输入长度、并发和种子配对。配对曲线列出输出 token/s 的增幅和平均 TPOT 的降幅。
+- 同一配置至少重复三轮来判断约 1–2% 的小幅收益。只有目标指标的配对改进能够复现并通过精度验收，才纳入默认路径。记录 P99 TPOT、TTFT 和实际分派。对照和候选两边都需要完成全部请求及输出 token。
+- 用普通服务的 batch 1/4、长上下文和固定对话检查生成结果。记录对应社区算子用例的数值对照。对 DSpark 额外核对 draft/target 的状态与接受长度。性能曲线中每个纳入默认路径的点都应有对应的精度和实际命中证据。

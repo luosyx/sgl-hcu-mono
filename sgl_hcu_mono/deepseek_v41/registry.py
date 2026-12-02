@@ -1,5 +1,7 @@
 """DeepSeek V4.1 TP8 backend for the DAS monokernel API."""
 
+import os
+
 from sglang.srt.monokernels.spec import (
     MONOKERNEL_API_VERSION,
     DeviceLimits,
@@ -13,13 +15,24 @@ from sglang.srt.monokernels.spec import (
 from .. import legacy_enabled
 from ..common.lightop import native
 from .glue.dispatch import run_with_stage_hooks
-from .spec import K2I_LOGITS_REL, install_registry_stage_hooks
+from .spec import K2I_LOGITS_REL, MAX_TEST_ROWS, install_registry_stage_hooks
+
+
+def _decode_widths():
+    if os.environ.get("SGLANG_HCU_DSV41_WIDE_DECODE") == "1":
+        return tuple(range(1, MAX_TEST_ROWS + 1))
+    return (1, 2, 3, 4)
 
 
 def _check_config(cfg, hf_config):
     if legacy_enabled():
         return ["unset SGLANG_HCU_MONO_DSV41 when selecting --monokernel-backend hcu"]
     ep_size = getattr(cfg, "ep_size", None) or 1
+    pd_mode = getattr(cfg, "disaggregation_mode", None)
+    if pd_mode not in (None, "null") and (
+        ep_size != 8 or pd_mode != "decode" or cfg.disaggregation_transfer_backend != "fake"
+    ):
+        return ["DeepSeek V4.1 hcu PD supports only EP8 decode with the fake transfer backend"]
     if ep_size == 1:
         return []
     if ep_size != 8:
@@ -53,8 +66,8 @@ def _build(model, hf_config, context):
 
 SPEC = MonoSpec(
     name="deepseek_v41_hcu_tp8",
-    devices={"gfx938": DeviceLimits(widths=(1, 2, 3, 4), tp_sizes=(8,), resident_blocks=1)},
-    features=frozenset({Feature.EXPERT_PARALLEL}),
+    devices={"gfx938": DeviceLimits(widths=_decode_widths(), tp_sizes=(8,), resident_blocks=1)},
+    features=frozenset({Feature.EXPERT_PARALLEL, Feature.PD_DISAGGREGATION}),
     requires=Requirements(
         dtypes=frozenset({"bfloat16"}),
         hf_config={"model_type": "deepseek_v41"},

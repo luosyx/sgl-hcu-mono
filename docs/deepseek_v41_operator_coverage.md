@@ -30,7 +30,7 @@
 | K2i · walk plan、TopK 与 consumer reindex | 复用 HCU LightOP 的 split-KV planner 和 SGLang 的分页 TopK。测试使用逻辑和物理候选表核验 producer/consumer | 不需要移植社区 FlyDSL walk plan 的私有 layout。SGLang TP8 的实际模型 batch 分派还需服务实测 | **P1** · 验证 TP8 的实际 batch 分派与 consumer reindex。 |
 | K2 · sparse MLA、输出投影、重排、TP reduce，`attention/back.py` | SGLang 现有 sparse MLA 与 RCCL。LightOP 已有 gather、dequant、packing 等前后处理 | 社区尾部融合 attention+MX 投影和 IPC mailbox 没有经 gfx938 验证的等价实现。TP2/TP4/TP8 合成用例覆盖 RCCL graph replay 与路由 | **P1** · 先验证本地 sparse MLA、输出投影和 TP8 reduce 的组合。gfx950 融合路径按 P3 处理。 |
 | K2 · router logits 的 sqrtsoftplus 与专家 TopK，`stages/router.py` | `lightop.op.moe_fused_gate_sqrtsoftplus_v41_hcu`，FP32 `[M,384]`、FP32 correction bias、Top 6，无 shared slot 或专家映射 | 与 BF16 FFN 之前的标准 torch scoring、TopK 和归一化比较，覆盖社区快速宽度及 graph replay。hash / shared / DeepEP remap 路径保留原实现 | **P2** · 常规路由已验证，按本地部署需求补 hash、shared 或 DeepEP remap 覆盖。 |
-| K2 · router GEMV、专家 GEMM、SwiGLU、combine，`stages/moe.py` | TP8 使用 DAS Triton 和原始 channel-wise FP8 权重。LightOP 有 Mega Gate、FP8 GEMM 与融合 SiLU/量化接口 | 本次接入常规 V4.1 路由评分。HCU Marlin 以 64 为块打包，本 checkpoint 的 TP8 `w2` 宽度为 288。社区 MXFP4 专家权重和 packing 仍待验证 | **P1** · 基线就绪后验证本地 channel-wise FP8 FFN 数值链。 |
+| K2 · router GEMV、专家 GEMM、SwiGLU、combine，`stages/moe.py` | 默认使用 DAS Triton 和原始 channel-wise FP8 权重。LightOP 有 Mega Gate、FP8 GEMM 与融合 SiLU/量化接口 | EP1 下 TP8 分片的 `w2` 宽度 288 不满足现有 Marlin 打包条件。EP8 下 `w2` 宽度为 2304，但 gfx938 64 CU 的 GEMM1/2 Marlin 配置缺失，宽度 4 图捕获失败。社区 MXFP4 打包仍待验证 | **P1** · 补齐并实测 EP8 的 GEMM1/2 配置与 FP8 FFN 数值链。 |
 | Engram 与 KV 压缩，`spec.py`、`attention/front.py` | 保留 SGLang 的 Engram gather/gate 和压缩状态逻辑。LightOP 已含 pair pool、KV pack、metadata 算子 | checkpoint 权重、层压缩比和状态布局尚未通过模型差分验证 | **P1** · 用本地 checkpoint 验证压缩状态、层压缩比与 Engram 的模型差分。 |
 | DSpark draft、accept、metadata、KV inject，`draft.py`、`glue/*` | TP8 registry 由 DAS 执行。旧环境变量入口的 target verify 可进入已接入的子算子 | draft 专用模型和多阶段统一 cache 写入没有接入 HCU 插件，社区的融合副作用与跨阶段布局尚未验证 | **P2** · 普通 decode 验收后，验证 draft、accept 和 KV inject 的状态一致性。 |
 | DSpark Markov，`gfx950/markov` | LightOP 可验证单卡 greedy `markov_gemv_add_argmax` 子操作 | 单测覆盖 BF16 投影加 FP32 logits、token ID 和 20 次 graph replay。跨 rank 随机采样、Philox offset 和整链保留 SGLang | **P2** · 单卡 greedy 已验证，后续覆盖跨 rank 随机采样和 Philox offset。 |
@@ -52,6 +52,7 @@
 ### FP8 TP8 + MoE EP8
 
 - nmz26 已通过同一 checkpoint 下的 DAS EP8 eager、HCU EP8 eager 和 HCU EP8 graph 验收。DAS Triton 使用每 rank 48 个完整专家，`--moe-a2a-backend none`。HCU eager 八个 rank 实际命中 K1 mHC、K2i FP4 分页评分和 K2 路由 TopK，graph 捕获复用相同路径。batch 1/4 以及成都对话的 100 个生成 token ID 在三组间完全一致。DeepEP、DP attention 和 DSpark 属于其他部署配置。跨 EP1/EP8 的常规文本 KL 结果及忽略 EOS 的压力用例差异见 [EP8 交付记录](deepseek_v41_ep8.md)。
+- nmz26 后续 FP8 TP8+EP8 graph 对照确认，gfx938 的 C1/C2 decode 使用 DAS 的 `_low_ratio_compress_fused`。LightOP V4 写入通过缓存整页字节对照，但未命中该服务的 decode graph，因此该项仍按算子验证记录。4K 重复提示在同一 DAS graph 的两次独立运行也出现贪心 token 差异，整模型长上下文验收仍待完成。 [性能与精度记录](deepseek_v41_performance.md)
 
 ## 上一轮实卡结果
 

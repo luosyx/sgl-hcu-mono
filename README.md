@@ -8,7 +8,7 @@ dispatch conditions and test results.
 ## FP8 TP8 with the DAS registry
 
 The TP8 launcher uses the DAS checkout at
-`/home/projects/lightop-repo/sglang-repo-main/sglang-das`. It selects the
+`/home/projects/lightop-repo/sglang-mono-repo/sglang-das`. It selects the
 channel-wise FP8 checkpoint with FP8 `wo_a`, LM head and Markov head, and
 accepts `baseline-eager`, `hcu-eager` or `hcu-graph`. The HCU modes select
 `--monokernel-backend hcu` for ordinary decode rows 1–4.
@@ -47,6 +47,8 @@ To run one server interactively in the same environment, use
 
 The [EP8 delivery record](docs/deepseek_v41_ep8.md) tracks validation with
 TP8 attention and expert-sharded MoE.
+The [FP8 performance comparisons](docs/deepseek_v41_performance.md) define
+the paired graph runs and the candidate checks.
 
 ## Install on nmz22
 
