@@ -1,6 +1,7 @@
 """Dispatch into the HCU SGLang runtime's comparable stage boundaries."""
 
 import logging
+from functools import cache
 from importlib import import_module
 from inspect import signature
 
@@ -62,20 +63,40 @@ def _compatible(module, path, expected):
         return False
 
 
-def register():
-    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
-
-    module, path, hook, parameters = _TARGET
-    if not _compatible(module, path, parameters):
-        logger.warning("DeepSeek V4.1 model hook signature is unsupported")
-        return
+def _available_stage_hooks():
     available = []
     for stage_module, stage_path, stage_hook, stage_params in _STAGES:
         if _compatible(stage_module, stage_path, stage_params):
             available.append((f"{stage_module}.{stage_path}", stage_hook))
         else:
             logger.info("DeepSeek V4.1 uses the original path for %s", stage_path)
-    if available:
-        HookRegistry.register(f"{module}.{path}", hook, HookType.AROUND)
-        for target, stage_hook in available:
-            HookRegistry.register(target, stage_hook, HookType.AROUND)
+    return available
+
+
+def _register_hooks(hooks):
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    for target, hook in hooks:
+        HookRegistry.register(target, hook, HookType.AROUND)
+
+
+@cache
+def install_registry_stage_hooks():
+    from sglang.srt.plugins.hook_registry import HookRegistry
+
+    hooks = _available_stage_hooks()
+    if not hooks:
+        raise RuntimeError("No compatible DeepSeek V4.1 LightOP stage hooks")
+    _register_hooks(hooks)
+    HookRegistry.apply_hooks()
+    if missing := [target for target, _ in hooks if target not in HookRegistry._patched]:
+        raise RuntimeError(f"Could not apply DeepSeek V4.1 stage hooks: {missing}")
+
+
+def register():
+    module, path, hook, parameters = _TARGET
+    if not _compatible(module, path, parameters):
+        logger.warning("DeepSeek V4.1 model hook signature is unsupported")
+        return
+    if stages := _available_stage_hooks():
+        _register_hooks([(f"{module}.{path}", hook), *stages])

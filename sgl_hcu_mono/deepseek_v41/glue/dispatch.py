@@ -9,6 +9,14 @@ from ..gfx938.stages.router import k2_route
 _model_active = ContextVar("sgl_hcu_mono_dsv41_model", default=False)
 
 
+def run_with_stage_hooks(forward, active, *args, **kwargs):
+    token = _model_active.set(active)
+    try:
+        return forward(*args, **kwargs)
+    finally:
+        _model_active.reset(token)
+
+
 def target_forward(original, model, *args, **kwargs):
     config = getattr(model, "config", None)
     model_type = getattr(config, "model_type", None)
@@ -20,11 +28,7 @@ def target_forward(original, model, *args, **kwargs):
         and (mode.is_decode() or mode.is_target_verify())
         and not getattr(model, "encoder_only", False)
     )
-    token = _model_active.set(active)
-    try:
-        return original(model, *args, **kwargs)
-    finally:
-        _model_active.reset(token)
+    return run_with_stage_hooks(original, active, model, *args, **kwargs)
 
 
 def store_cache(original, input, cache, indices, *, page_size, type, layout="v4", freqs_cis=None):

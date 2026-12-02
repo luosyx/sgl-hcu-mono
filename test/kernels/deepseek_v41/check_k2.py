@@ -1,4 +1,4 @@
-"""K2 routing on TP2/TP4 ranks with graph-safe production RCCL collectives."""
+"""K2 routing on TP2/TP4/TP8 with graph-safe RCCL collectives."""
 
 import os
 
@@ -19,7 +19,7 @@ def main():
     torch.cuda.set_device(device)
     dist.init_process_group("nccl", device_id=device)
     try:
-        assert dist.get_world_size() in (2, 4)
+        assert dist.get_world_size() in (2, 4, 8)
         generator = torch.Generator(device=device).manual_seed(91)
         bias = torch.randn(384, generator=generator, device=device)
         for rows in WIDTHS:

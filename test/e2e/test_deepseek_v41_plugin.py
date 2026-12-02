@@ -10,9 +10,11 @@ import pytest
 from sgl_hcu_mono.deepseek_v41.spec import _STAGES, _TARGET
 
 
-@pytest.mark.parametrize("enabled", ["0", "1"])
+@pytest.mark.parametrize("enabled", ["0", "1", "registry"])
 def test_plugin_hooks(enabled):
     pytest.importorskip("sglang")
+    if enabled == "registry":
+        pytest.importorskip("sglang.srt.monokernels.spec")
     if not any(
         ep.name == "sgl_hcu_mono" for ep in entry_points(group="sglang.srt.plugins")
     ):
@@ -34,7 +36,18 @@ actual = targets.intersection(HookRegistry._patched)
 assert actual == (targets if sys.argv[1] == "1" else set()), actual
 
 from sgl_hcu_mono.common.device import is_gfx938
-if actual and torch.cuda.is_available() and is_gfx938(torch.device("cuda", 0)):
+if sys.argv[1] != "0" and torch.cuda.is_available() and is_gfx938(torch.device("cuda", 0)):
+    model = SimpleNamespace(config=SimpleNamespace(model_type="deepseek_v41"))
+    if sys.argv[1] == "registry":
+        from sglang.srt.monokernels.spec import find_spec
+        spec, reason = find_spec(
+            backend="hcu", architectures=["DeepseekV4ForCausalLM"], isa="gfx938"
+        )
+        assert spec is not None, reason
+        model.forward = lambda *args: synthetic_forward(model, *args)
+        built = spec.build(model, model.config, None)
+        assert targets.intersection(HookRegistry._patched) == set(sys.argv[3:])
+
     from sglang.kernels.ops.attention.dsv4.attn import fused_store_cache
     from sglang.kernels.ops.attention.dsv4.kv_layout import KVLayout
     from sglang.kernels.ops.attention.dsv4.lightop_indexer import paged_mqa_logits_fp4
@@ -42,7 +55,6 @@ if actual and torch.cuda.is_available() and is_gfx938(torch.device("cuda", 0)):
     from sgl_hcu_mono.deepseek_v41.glue.dispatch import target_forward
 
     gpu = {"device": "cuda"}
-    model = SimpleNamespace(config=SimpleNamespace(model_type="deepseek_v41"))
     batch = SimpleNamespace(
         forward_mode=SimpleNamespace(is_decode=lambda: True, is_target_verify=lambda: False)
     )
@@ -75,14 +87,18 @@ if actual and torch.cuda.is_available() and is_gfx938(torch.device("cuda", 0)):
         torch.testing.assert_close(ids[0], torch.arange(383, 377, -1, dtype=torch.int32, **gpu))
         torch.testing.assert_close(weights.sum(), torch.ones((), **gpu))
 
-    target_forward(synthetic_forward, model, None, None, batch)
+    if sys.argv[1] == "registry":
+        built.forward(None, None, None, batch)
+    else:
+        target_forward(synthetic_forward, model, None, None, batch)
     print("SYNTHETIC_DSV41_DISPATCH")
 """
     result = subprocess.run(
         [sys.executable, "-c", script, enabled, *targets],
         env={
             **os.environ, "SGLANG_PLUGINS": "sgl_hcu_mono",
-            "SGLANG_HCU_MONO_DSV41": enabled, "SGLANG_USE_LIGHTOP": "1",
+            "SGLANG_HCU_MONO_DSV41": "1" if enabled == "1" else "0",
+            "SGLANG_USE_LIGHTOP": "1",
         },
         capture_output=True,
         text=True,
