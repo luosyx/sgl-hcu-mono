@@ -60,3 +60,19 @@ def test_fake_prefill_fails_partial_result(tmp_path, monkeypatch):
     monkeypatch.setattr(bench.subprocess, "run", run)
     with pytest.raises(RuntimeError, match="generated .* of .* tokens"):
         bench.benchmark_case("control", args, env, tmp_path, 65536, 56, 1)
+
+
+def test_precision_capture_keeps_dspark_request_acceptance(monkeypatch):
+    monkeypatch.setattr(bench, "tokenize_prompts", lambda *_args, **_kwargs: [[3, 4]])
+    monkeypatch.setattr(bench, "generate", lambda *_args, **_kwargs: [[5]])
+
+    def request(_base, endpoint, body, timeout):
+        if endpoint == "/v1/chat/completions":
+            return {}
+        assert endpoint == "/generate" and body["input_ids"] == [3, 4]
+        assert body["sampling_params"]["ignore_eos"] is True
+        return {"output_ids": list(range(32)), "meta_info": {"spec_accept_length": 2.5, "id": "ignored"}}
+
+    monkeypatch.setattr(bench, "request", request)
+    result = bench.capture_accuracy("test", 2048, 90, with_acceptance=True)
+    assert result["speculative"] == {"output_tokens": 32, "spec_accept_length": 2.5}

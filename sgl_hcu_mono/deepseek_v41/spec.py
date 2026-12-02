@@ -6,7 +6,7 @@ from functools import cache
 from importlib import import_module
 from inspect import signature
 
-from .gfx938.stages import engram
+from .gfx938.stages import dspark, engram
 from .glue import dispatch
 
 
@@ -65,6 +65,18 @@ _MHC_POST_NORM = (
     ("hc", "y", "residual", "coefficients", "next", "mode"),
 )
 
+_DSPARK_GREEDY_VERIFY = (
+    "sglang.kernels.ops.speculative.dspark.dspark_accept", "accept_greedy_triton",
+    dspark.accept_greedy,
+    ("candidates", "target_logits", "verify_num_draft_tokens", "cutoff_verify_lens", "fused_argmax"),
+)
+
+_DSPARK_GREEDY_MARKOV = (
+    "sglang.srt.speculative.dspark_components.dspark_draft", "_draft_step", dspark.draft_step,
+    ("markov_head", "prev_tokens", "base_logits", "hidden_states", "state", "temperatures",
+     "noise", "step", "logits_out"),
+)
+
 _ENGRAM_PREFETCH = (
     (
         "sglang.srt.models.deepseek_v4", "DeepseekV4Model.forward", engram.model_forward,
@@ -97,6 +109,10 @@ def _available_stage_hooks():
         stages = (*stages, _COMPACT_TOPK)
     if os.environ.get("SGLANG_HCU_DSV41_MHC_POST_NORM") == "1":
         stages = (*stages, _MHC_POST_NORM)
+    if os.environ.get("SGLANG_HCU_DSV41_DSPARK_GREEDY_VERIFY") == "1":
+        stages = (*stages, _DSPARK_GREEDY_VERIFY)
+    if os.environ.get("SGLANG_HCU_DSV41_DSPARK_GREEDY_MARKOV") == "1":
+        stages = (*stages, _DSPARK_GREEDY_MARKOV)
     if os.environ.get("SGLANG_HCU_DSV41_ENGRAM_PREFETCH") == "1" and all(
         _compatible(module, path, params) for module, path, _, params in _ENGRAM_PREFETCH
     ):

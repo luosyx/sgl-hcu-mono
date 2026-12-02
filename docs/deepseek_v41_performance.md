@@ -85,6 +85,29 @@ gfx938 单卡的 1/4/13/48 行 graph replay 数值用例通过。首次服务加
 
 修正后的 nmz26 服务在八个 rank 均命中。与同配置的旧路径探针对照，短提示 batch 1/4、成都对话和 4K 重复提示的输出均逐 token 一致，两边各有 152 条 graph replay 解码记录。该轮只做精度验证，候选默认关闭。 [真实服务精度](../.runtime/performance/nmz26-dsv41-opt-20261202/mhc-post-norm-after-moe/comparison-status.json)
 
+## DSpark greedy verify 与 Markov
+
+`dspark-greedy-verify` 复用 DAS 原有目标 argmax，把连续匹配、verify 截断、bonus 和裁剪长度合为一次 HIP launch。block 宽度 1、5、16 和无截断、int32、int64 截断共九种 graph replay 用例与 DAS 逐元素一致。以下为 vocab 129280、block 5、相同 DAS fused argmax 下五轮 GPU event 时间中位数。 [逐轮数据](../.runtime/performance/nmz26-dsv41-opt-20261202/dspark-greedy-verify.csv) · [性能曲线](../.runtime/performance/nmz26-dsv41-opt-20261202/optimization-curves.png)
+
+| 请求数 | 无截断 DAS / 融合（µs） | 有截断 DAS / 融合（µs） |
+| ---: | ---: | ---: |
+| 1 | 11.82 / 9.91 | 15.81 / 10.14 |
+| 4 | 23.23 / 21.31 | 27.30 / 21.57 |
+| 16 | 41.87 / 39.89 | 46.34 / 40.19 |
+
+`SGLANG_HCU_DSV41_DSPARK_GREEDY_MARKOV=1` 仅用于 unsharded BF16 W2 和 FP32 base logits 的 greedy draft，避免写出完整 vocabulary logits。1/4 行和多次图重放的最终 token 均与参考一致。当前 checkpoint 的 Markov W2 为 `F8_E4M3 [129280, 256]`，带 FP32 per-channel scale，TP shard 也默认开启，因此维持 DAS 的 Markov 路径。KV commit 和采样继续使用 DAS。
+
+首轮 4K 服务对照中，候选在八个 rank 均命中。其有效输入上限为 2810 token，4K 请求被服务拒绝，候选吞吐缺少有效样本。精度复测使用两组相同的 2048 token 输入。 [4K 候选日志](../.runtime/performance/nmz26-dsv41-opt-20261202/dspark-greedy-serving/bench/candidate/server.log)
+
+2K 复测中，短提示 batch 1/4 和成都对话逐 token 一致。固定 32-token 请求两边都进行 11 次 verify，接受 22/55 个 draft token，平均接受长度均为 2.91，接受长度分布也逐项相同。候选在八个 rank 命中。2K 重复提示的第二个输出 token 分别为 `1` 和 `17231`，严格精度门槛未通过，greedy verify 仍为显式实验项。 [2K 服务对照](../.runtime/performance/nmz26-dsv41-opt-20261202/dspark-greedy-2048/comparison-status.json)
+
+```sh
+HIP_VISIBLE_DEVICES=0 python3 scripts/bench_dsv41_greedy_verify.py
+python3 scripts/bench_fp8_tp8.py --experiment dspark-greedy-verify \
+    --output .runtime/performance/dspark-verify --input-lengths 2048 \
+    --concurrency 1 4 --output-length 32 --precision-only --verify-generations
+```
+
 ## 运行
 
 在验证容器内从 `sgl-hcu-mono` 根目录运行。同一个输出目录保存两组的 server 命令、日志、bench 原始数据和启动显存采样。正式对照先跑同图配置的 DAS graph 与 HCU graph。

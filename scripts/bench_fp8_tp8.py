@@ -38,8 +38,10 @@ EXPERIMENTS = {
     "k1-engram-gate": "SGLANG_HCU_OPT_ENGRAM_GATE",
     "k1-engram-prefetch": "SGLANG_HCU_DSV41_ENGRAM_PREFETCH",
     "k1-mhc-ablation": "SGLANG_HCU_DSV41_SKIP_MIX_STATS",
+    "dspark-greedy-verify": "SGLANG_HCU_DSV41_DSPARK_GREEDY_VERIFY",
 }
 DSPARK = "dspark-target-verify"
+DSPARK_EXPERIMENTS = (DSPARK, "dspark-greedy-verify")
 
 
 def benchmark_mode(label, mode, args, repo, env):
@@ -59,7 +61,7 @@ def benchmark_mode(label, mode, args, repo, env):
         server_command.extend(["--decode-log-interval", "1"])
     if args.fake_prefill:
         server_command.extend(["--disaggregation-mode", "decode", "--disaggregation-transfer-backend", "fake"])
-    if args.experiment == DSPARK:
+    if args.experiment in DSPARK_EXPERIMENTS:
         server_command.extend(["--speculative-algorithm", "DSPARK", "--speculative-dspark-block-size", "5"])
     run = args.output / label
     run.mkdir()
@@ -80,7 +82,8 @@ def benchmark_mode(label, mode, args, repo, env):
                 print(f"{label}: capturing generation snapshots", flush=True)
                 accuracy = capture_accuracy(
                     base, max(args.input_lengths), args.request_timeout,
-                    with_long_logprobs=args.precision_only,
+                    with_long_logprobs=args.precision_only and args.experiment not in DSPARK_EXPERIMENTS,
+                    with_acceptance=args.experiment in DSPARK_EXPERIMENTS,
                 )
                 (run / "accuracy.json").write_text(json.dumps(accuracy, ensure_ascii=False, indent=2) + "\n")
         finally:
@@ -116,6 +119,9 @@ def benchmark_case(mode, args, env, run, input_len, concurrency, repeat):
         raise RuntimeError(f"{case}: generated {record.get('total_output_tokens')} of {expected_tokens} tokens")
     if not all(math.isfinite(record[metric]) and record[metric] > 0 for metric in METRICS):
         raise RuntimeError(f"{case}: nonpositive or nonfinite benchmark metrics")
+    metrics = {metric: record[metric] for metric in METRICS}
+    if args.experiment in DSPARK_EXPERIMENTS:
+        metrics["accept_length"] = record.get("accept_length")
     return {
         "mode": mode,
         "experiment": args.experiment,
@@ -124,7 +130,7 @@ def benchmark_case(mode, args, env, run, input_len, concurrency, repeat):
         "concurrency": concurrency,
         "repeat": repeat,
         "fake_prefill": args.fake_prefill,
-        **{metric: record[metric] for metric in METRICS},
+        **metrics,
     }
 
 
@@ -157,7 +163,7 @@ def write_comparison(records, path, labels):
             writer.writerow((*key, throughput_gain, tpot_gain))
 
 
-def capture_accuracy(base, input_length, timeout, *, with_long_logprobs=False):
+def capture_accuracy(base, input_length, timeout, *, with_long_logprobs=False, with_acceptance=False):
     input_ids = tokenize_prompts(base, chat_prompts=True)
     tokens = input_ids[0]
     long_input = (tokens * ((input_length + len(tokens) - 1) // len(tokens)))[:input_length]
@@ -180,6 +186,15 @@ def capture_accuracy(base, input_length, timeout, *, with_long_logprobs=False):
         snapshot["long_output_logprobs"] = long_result["meta_info"]["output_token_logprobs"]
         snapshot["long_output_top_logprobs"] = long_result["meta_info"]["output_top_logprobs"]
     snapshot["chat"] = request(base, "/v1/chat/completions", {**CHAT, "return_token_ids": True}, timeout=timeout)
+    if with_acceptance:
+        generated = request(base, "/generate", {
+            "input_ids": tokens,
+            "sampling_params": {"temperature": 0, "max_new_tokens": 32, "ignore_eos": True},
+        }, timeout=timeout)
+        snapshot["speculative"] = {
+            "output_tokens": len(generated["output_ids"]),
+            **{key: value for key, value in generated["meta_info"].items() if key.startswith("spec_")},
+        }
     return snapshot
 
 
@@ -222,7 +237,7 @@ def main():
     args = parser.parse_args()
     if args.modes and args.experiment:
         parser.error("--modes and --experiment are mutually exclusive")
-    if args.fake_prefill and args.experiment == DSPARK:
+    if args.fake_prefill and args.experiment in DSPARK_EXPERIMENTS:
         parser.error("DSpark target verification requires ordinary serving for this comparison")
     if args.precision_only and not args.verify_generations:
         parser.error("--precision-only requires --verify-generations")
@@ -262,9 +277,10 @@ def main():
         runs = (("control", "baseline-graph", env), ("candidate", "hcu-legacy-graph", env))
     elif args.experiment:
         key = EXPERIMENTS[args.experiment]
+        mode = "hcu-legacy-graph" if args.experiment in DSPARK_EXPERIMENTS else "hcu-graph"
         runs = (
-            ("control", "hcu-graph", {**env, key: "0"}),
-            ("candidate", "hcu-graph", {**env, key: "1"}),
+            ("control", mode, {**env, key: "0"}),
+            ("candidate", mode, {**env, key: "1"}),
         )
     else:
         runs = tuple((mode, mode, env) for mode in args.modes or MODES)

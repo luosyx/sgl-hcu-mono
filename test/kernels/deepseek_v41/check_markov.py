@@ -33,3 +33,28 @@ def test_markov_greedy(rows):
         expected = torch.nn.functional.linear(latent, weight) + base
         torch.testing.assert_close(logits, expected, rtol=0, atol=0)
         torch.testing.assert_close(tokens, expected.argmax(-1), rtol=0, atol=0)
+
+
+@requires_gfx938
+@pytest.mark.parametrize("rows", [1, 4])
+def test_markov_tokens_only(rows):
+    from lightop import op
+
+    if not hasattr(op, "markov_greedy_argmax"):
+        pytest.skip("requires the LightOP tokens-only Markov binding")
+    generator = torch.Generator(device="cuda").manual_seed(29)
+    weight = torch.randint(-2, 3, (129280, 256), device="cuda", generator=generator).bfloat16()
+    latent = torch.randint(-4, 5, (rows, 256), device="cuda", generator=generator).bfloat16()
+    base = torch.randn((rows, 5, 129280), device="cuda", generator=generator)[:, 2]
+
+    op.markov_greedy_argmax(latent, weight, base)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        tokens = op.markov_greedy_argmax(latent, weight, base)
+
+    for _ in range(4):
+        base.normal_(generator=generator)
+        graph.replay()
+        expected = (torch.nn.functional.linear(latent, weight).float() + base).argmax(-1)
+        torch.testing.assert_close(tokens, expected, rtol=0, atol=0)
