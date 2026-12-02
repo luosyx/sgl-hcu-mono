@@ -6,6 +6,7 @@ from functools import cache
 from importlib import import_module
 from inspect import signature
 
+from .gfx938.stages import engram
 from .glue import dispatch
 
 
@@ -59,6 +60,18 @@ _COMPACT_TOPK = (
     ("self", "candidate_metadata", "inputs", "page_indices", "raw_indices"),
 )
 
+_ENGRAM_PREFETCH = (
+    (
+        "sglang.srt.models.deepseek_v4", "DeepseekV4Model.forward", engram.model_forward,
+        ("self", "input_ids", "positions", "forward_batch", "input_embeds", "pp_proxy_tensors"),
+    ),
+    (
+        "sglang.srt.layers.engram", "EngramHasher.forward", engram.hash_forward,
+        ("self", "input_ids", "forward_batch"),
+    ),
+    ("sglang.srt.layers.engram", "EngramEmbedding._lookup", engram.lookup, ("self", "indices")),
+)
+
 
 def _compatible(module, path, expected):
     try:
@@ -77,6 +90,10 @@ def _available_stage_hooks():
     stages = _STAGES
     if os.environ.get("SGLANG_HCU_DSV41_COMPACT_TOPK") == "1":
         stages = (*stages, _COMPACT_TOPK)
+    if os.environ.get("SGLANG_HCU_DSV41_ENGRAM_PREFETCH") == "1" and all(
+        _compatible(module, path, params) for module, path, _, params in _ENGRAM_PREFETCH
+    ):
+        stages = (*stages, *_ENGRAM_PREFETCH)
     for stage_module, stage_path, stage_hook, stage_params in stages:
         if skip_mix_stats and stage_hook is dispatch.mix_stats:
             logger.info("DeepSeek V4.1 uses the DAS mHC path for this experiment")

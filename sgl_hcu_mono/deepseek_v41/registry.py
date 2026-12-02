@@ -14,6 +14,7 @@ from sglang.srt.monokernels.spec import (
 
 from .. import legacy_enabled
 from ..common.lightop import native
+from .gfx938.stages import engram
 from .glue.dispatch import run_with_stage_hooks
 from .spec import K2I_LOGITS_REL, MAX_TEST_ROWS, install_registry_stage_hooks
 
@@ -61,6 +62,8 @@ class DecodeStages:
 
 def _build(model, hf_config, context):
     install_registry_stage_hooks()
+    if os.environ.get("SGLANG_HCU_DSV41_ENGRAM_PREFETCH") == "1":
+        engram.prepare(model)
     return DecodeStages(model.forward)
 
 

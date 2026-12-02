@@ -35,6 +35,7 @@ EXPERIMENTS = {
     "k2-mhc-boundary": "SGLANG_HCU_FUSED_MHC_BOUNDARY",
     "k1-small-ops": "SGLANG_OPT_DSV41_SMALL_OP_FUSION",
     "k1-engram-gate": "SGLANG_HCU_OPT_ENGRAM_GATE",
+    "k1-engram-prefetch": "SGLANG_HCU_DSV41_ENGRAM_PREFETCH",
     "k1-mhc-ablation": "SGLANG_HCU_DSV41_SKIP_MIX_STATS",
 }
 DSPARK = "dspark-target-verify"

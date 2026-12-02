@@ -66,6 +66,17 @@ nmz26 的 64K dense 与 8-slot 表测试覆盖混合长度、空行、并列和 
 
 在装载新 LightOP 的 gfx938 容器内，从 LightOP 仓库根目录运行 `HIP_VISIBLE_DEVICES=0 python3 test/benchmarks/benchmark_paged_mqa_topk_fp4.py`。
 
+## K1 Engram 旁路预取
+
+`k1-engram-prefetch` 在 decode 计算得到哈希后，在独立 HIP stream 上预先读取各层的 per-rank 主机表。原 stream 按层等待各自的事件，再做原有 TP 归约和 WKV 投影。这个顺序保留了 RCCL 的发起次序。prefill、DP attention、CP 和非 per-rank 表走 DAS 自带路径。图重放测试验证了每次都读取更新后的哈希。
+
+nmz26 的八个 rank 均记录预取命中。与先前同配置的 HCU graph 逐轮比较，六轮的 TPOT 都下降。下面是各并发三轮中位数。短提示和成都对话逐 token 一致，4K 重复提示第七个 token 分别为 `271` 和 `12473`。控制组取自此前独立运行，且长提示精度门槛未通过，预取默认关闭。 [逐轮配对数据](../.runtime/performance/nmz26-dsv41-opt-20261202/engram-prefetch/paired-vs-hcu-graph.csv) · [精度和命中](../.runtime/performance/nmz26-dsv41-opt-20261202/engram-prefetch/comparison-status.json)
+
+| 并发 | HCU 原路径 / 预取吞吐（tok/s） | HCU 原路径 / 预取 TPOT（ms） |
+| ---: | ---: | ---: |
+| 1 | 4.02 / 4.92 | 184.20 / 117.25 |
+| 4 | 8.70 / 11.05 | 271.73 / 164.17 |
+
 ## 运行
 
 在验证容器内从 `sgl-hcu-mono` 根目录运行。同一个输出目录保存两组的 server 命令、日志、bench 原始数据和启动显存采样。正式对照先跑同图配置的 DAS graph 与 HCU graph。
