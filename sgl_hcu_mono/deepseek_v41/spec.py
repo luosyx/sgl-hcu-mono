@@ -60,6 +60,11 @@ _COMPACT_TOPK = (
     ("self", "candidate_metadata", "inputs", "page_indices", "raw_indices"),
 )
 
+_MHC_POST_NORM = (
+    "sglang.srt.models.deepseek_v4_mhc", "_post_fusion", dispatch.layer_boundary,
+    ("hc", "y", "residual", "coefficients", "next", "mode"),
+)
+
 _ENGRAM_PREFETCH = (
     (
         "sglang.srt.models.deepseek_v4", "DeepseekV4Model.forward", engram.model_forward,
@@ -90,6 +95,8 @@ def _available_stage_hooks():
     stages = _STAGES
     if os.environ.get("SGLANG_HCU_DSV41_COMPACT_TOPK") == "1":
         stages = (*stages, _COMPACT_TOPK)
+    if os.environ.get("SGLANG_HCU_DSV41_MHC_POST_NORM") == "1":
+        stages = (*stages, _MHC_POST_NORM)
     if os.environ.get("SGLANG_HCU_DSV41_ENGRAM_PREFETCH") == "1" and all(
         _compatible(module, path, params) for module, path, _, params in _ENGRAM_PREFETCH
     ):

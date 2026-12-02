@@ -33,6 +33,7 @@ EXPERIMENTS = {
     "k2-fp8-experts": "SGLANG_USE_FP8_W8A8_MOE",
     "k2-mla-gather": "SGLANG_DSV4_HCU_USE_LIGHTOP_BF16_GATHER",
     "k2-mhc-boundary": "SGLANG_HCU_FUSED_MHC_BOUNDARY",
+    "k2-mhc-post-norm": "SGLANG_HCU_DSV41_MHC_POST_NORM",
     "k1-small-ops": "SGLANG_OPT_DSV41_SMALL_OP_FUSION",
     "k1-engram-gate": "SGLANG_HCU_OPT_ENGRAM_GATE",
     "k1-engram-prefetch": "SGLANG_HCU_DSV41_ENGRAM_PREFETCH",

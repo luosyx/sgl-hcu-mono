@@ -77,6 +77,14 @@ nmz26 的八个 rank 均记录预取命中。与先前同配置的 HCU graph 逐
 | 1 | 4.02 / 4.92 | 184.20 / 117.25 |
 | 4 | 8.70 / 11.05 | 271.73 / 164.17 |
 
+## K2 mHC post、combine 与下一层 RMSNorm
+
+`k2-mhc-post-norm` 在 DAS 完成现有归约后，把四路残差重建、下一层输入 combine 和 RMSNorm 放入一个 HIP kernel。两个原有 BF16 舍入点都保留。覆盖 5120 hidden、四路 BF16 残差、FP32 混合系数和普通 decode。已有 DAS packed mHC、MXFP8 输入或不兼容 norm 仍由 DAS 处理。
+
+gfx938 单卡的 1/4/13/48 行 graph replay 数值用例通过。首次服务加载了旧开关文件。重跑在八个 rank 确认挂钩已安装，并定位到 DAS 的 MoE 后处理调用省略 `mode`。已让这个调用继承 HCU registry 验证过的普通 decode 作用域。 [实卡算子回归](../.runtime/performance/nmz26-dsv41-opt-20261202/mhc-markov-engram-tests.log)
+
+修正后的 nmz26 服务在八个 rank 均命中。与同配置的旧路径探针对照，短提示 batch 1/4、成都对话和 4K 重复提示的输出均逐 token 一致，两边各有 152 条 graph replay 解码记录。该轮只做精度验证，候选默认关闭。 [真实服务精度](../.runtime/performance/nmz26-dsv41-opt-20261202/mhc-post-norm-after-moe/comparison-status.json)
+
 ## 运行
 
 在验证容器内从 `sgl-hcu-mono` 根目录运行。同一个输出目录保存两组的 server 命令、日志、bench 原始数据和启动显存采样。正式对照先跑同图配置的 DAS graph 与 HCU graph。

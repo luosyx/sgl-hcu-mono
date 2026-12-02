@@ -1,8 +1,10 @@
 from contextvars import ContextVar
 
+from ... import legacy_enabled
 from ..gfx938.attention.front import k1_store
 from ..gfx938.indexer.runner import compact_topk, k2i_score
 from ..gfx938.stages.hc import k1_mix_stats
+from ..gfx938.stages.mhc_boundary import post_fusion
 from ..gfx938.stages.router import k2_route
 
 
@@ -64,6 +66,14 @@ def paged_selection(original, indexer, candidate_metadata, inputs, page_indices,
     if _model_active.get():
         return compact_topk(original, *args)
     return original(*args)
+
+
+def layer_boundary(original, hc, y, residual, coefficients, next, mode=None):
+    # DAS omits mode after MoE. The registry still guarantees ordinary decode.
+    # The legacy hook also covers verify, so require its explicit mode.
+    if _model_active.get() and (mode is not None or not legacy_enabled()):
+        return post_fusion(original, hc, y, residual, coefficients, next, mode)
+    return original(hc, y, residual, coefficients, next, mode)
 
 
 def biased_topk(original, hidden_states, gating_output, correction_bias, topk,
